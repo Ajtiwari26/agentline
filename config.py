@@ -63,6 +63,7 @@ def get_gemini_client():
         tuple: (client, is_vertex)
     """
     from google import genai
+    from google.genai import types
 
     # Explicitly unset any GCP/Vertex AI credentials that would override the API key.
     # The google-genai SDK auto-detects these and switches to Vertex AI mode,
@@ -77,5 +78,10 @@ def get_gemini_client():
     ]:
         os.environ.pop(env_var, None)
 
-    client = genai.Client(api_key=GEMINI_API_KEY)
+    # Force v1beta because google-genai >=3.x defaults to v1 where Live API
+    # BidiGenerateContent WebSocket routes return HTTP 404.
+    client = genai.Client(
+        api_key=GEMINI_API_KEY,
+        http_options=types.HttpOptions(api_version="v1beta"),
+    )
     return client, False
