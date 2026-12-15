@@ -11,8 +11,8 @@ GEMINI_API_KEY = _env_key
 COMPANY = os.getenv("COMPANY", "deploymate").lower()
 GEMINI_LIVE_VOICE = os.getenv("GEMINI_LIVE_VOICE", "Aoede")
 AGENT_NAME = os.getenv("AGENT_NAME", "Kavya")
-AGENTLINE_MODEL = os.getenv("AGENTLINE_MODEL", "gemini-3.8-live")
-GEMINI_LIVE_MODEL = os.getenv("GEMINI_LIVE_MODEL", "gemini-3.8-live")
+AGENTLINE_MODEL = os.getenv("AGENTLINE_MODEL", "gemini-3.5-flash-lite")
+GEMINI_LIVE_MODEL = os.getenv("GEMINI_LIVE_MODEL", "gemini-4-live")
 
 
 # Map COMPANY directly to AGENT_MODE

@@ -168,8 +168,8 @@ class VoicePipeline:
         self.client, is_vertex = config.get_gemini_client()
         
         # Determine the model name dynamically from config
-        self.model_name = getattr(config, "GEMINI_LIVE_MODEL", "gemini-3.1-flash-live-preview")
-        self.summary_model_name = "gemini-2.5-flash"
+        self.model_name = getattr(config, "GEMINI_LIVE_MODEL", "gemini-4-live")
+        self.summary_model_name = "gemini-3.5-flash-lite"
         logger.info(f"Using Gemini Live model: {self.model_name}, Summary model: {self.summary_model_name}")
         
         # Interruption and Noise Gate states

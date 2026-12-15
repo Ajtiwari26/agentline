@@ -60,7 +60,7 @@ async def version_check():
         commit = "unknown"
     return {
         "commit": commit,
-        "version": "3.8.0-live",
+        "version": "4.0.0-live",
         "live_model": config.GEMINI_LIVE_MODEL,
         "key_preview": f"{config.GEMINI_API_KEY[:10]}...{config.GEMINI_API_KEY[-4:]}" if config.GEMINI_API_KEY else "none"
     }

@@ -112,7 +112,7 @@ class GeminiAgent:
             
         # Initialize conversation session asynchronously
         self.chat = self.client.aio.chats.create(
-            model=getattr(config, "AGENTLINE_MODEL", "gemini-3.1-flash-lite"), # Fast 3.1 Flash Lite for low latency
+            model=getattr(config, "AGENTLINE_MODEL", "gemini-3.5-flash-lite"), # Fast 3.5 Flash Lite for low latency
             history=initial_history,
             config=types.GenerateContentConfig(
 
@@ -149,7 +149,7 @@ class GeminiAgent:
                     except AttributeError:
                         current_history = getattr(self.chat, 'history', [])
                     self.chat = self.client.aio.chats.create(
-                        model="gemini-2.5-flash",
+                        model="gemini-3.5-flash-lite",
                         history=current_history,
                         config=types.GenerateContentConfig(
                             system_instruction=self.system_prompt,
