@@ -128,7 +128,7 @@ def resample_24k_to_8k(pcm_24k: bytes) -> bytes:
     out = array.array('h')
     for i in range(0, len(samples), 3):
         out.append(samples[i])
-    return out.to_bytes()
+    return out.tobytes()
 
 
 class VoicePipeline:
