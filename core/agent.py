@@ -3,7 +3,6 @@ import json
 import logging
 import asyncio
 from typing import List, Dict, Any, Callable
-from google import genai
 from google.genai import types
 
 import sys
@@ -93,12 +92,13 @@ class GeminiAgent:
         self.phone = phone
         self.history: List[types.Content] = []
         self.system_prompt = build_system_prompt()
-        # Initialize the SDK Client using the helper
-        self.client, _ = config.get_gemini_client()
-        
+        self.model_name = getattr(config, "AGENTLINE_MODEL", "gemini-3.5-flash-lite")
+        # Initialize the SDK Client using the rotated Free Tier pool
+        self.client, _, self.api_key = config.get_gemini_client_with_key(scope=self.model_name)
+
         # Keep track of active phone number in class-level context for tool access
         GeminiAgent._current_phone = phone
-        
+
         # Seed initial history if welcome message is provided
         initial_history = None
         if welcome_text:
@@ -109,10 +109,10 @@ class GeminiAgent:
                 )
             ]
             logger.info(f"Seeding Gemini chat session history with welcome greeting.")
-            
+
         # Initialize conversation session asynchronously
         self.chat = self.client.aio.chats.create(
-            model=getattr(config, "AGENTLINE_MODEL", "gemini-3.5-flash-lite"), # Fast 3.5 Flash Lite for low latency
+            model=self.model_name,
             history=initial_history,
             config=types.GenerateContentConfig(
 
@@ -141,15 +141,17 @@ class GeminiAgent:
                 return
             except Exception as e:
                 logger.error(f"Error querying Gemini stream (attempt {attempt+1}/2): {e}")
-                
-                # Re-create the chat session asynchronously with existing history to recover
+                config.mark_key_cooldown(self.api_key, model=self.model_name, exc=e)
+
+                # Rotate to next healthy key and re-create chat session with existing history
                 try:
                     try:
                         current_history = self.chat._curated_history
                     except AttributeError:
                         current_history = getattr(self.chat, 'history', [])
+                    self.client, _, self.api_key = config.get_gemini_client_with_key(scope=self.model_name)
                     self.chat = self.client.aio.chats.create(
-                        model="gemini-3.5-flash-lite",
+                        model=self.model_name,
                         history=current_history,
                         config=types.GenerateContentConfig(
                             system_instruction=self.system_prompt,
@@ -158,7 +160,7 @@ class GeminiAgent:
                             max_output_tokens=150,
                         )
                     )
-                    logger.info("Successfully re-created Gemini chat session to recover from error state.")
+                    logger.info("Successfully re-created Gemini chat session on rotated key.")
                 except Exception as recovery_err:
                     logger.error(f"Failed to recover Gemini chat session: {recovery_err}")
                 

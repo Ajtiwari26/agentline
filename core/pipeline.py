@@ -5,7 +5,6 @@ import struct
 import array
 from typing import Callable, Coroutine, Dict, Any, List
 
-from google import genai
 from google.genai import types
 
 import sys
@@ -17,8 +16,6 @@ from tools.email_tool import send_template_email
 from tools.callback_tool import schedule_manager_callback
 from tools.lead_tool import update_lead_status
 from tools.product_tool import get_product_details
-
-from contextlib import AsyncExitStack
 
 logger = logging.getLogger(__name__)
 
@@ -163,14 +160,15 @@ class VoicePipeline:
         # Build system prompt from knowledge base, lead context, and call direction
         self.system_prompt = build_system_prompt(lead_info, direction=self.direction)
         
-        # Initialize the Gemini client using the helper
+        # Initialize Gemini client state lazily via failover connector in start()
         import config
-        self.client, is_vertex = config.get_gemini_client()
-        
-        # Determine the model name dynamically from config
-        self.model_name = getattr(config, "GEMINI_LIVE_MODEL", "gemini-4-live")
-        self.summary_model_name = "gemini-3.5-flash-lite"
-        logger.info(f"Using Gemini Live model: {self.model_name}, Summary model: {self.summary_model_name}")
+        self.client = None
+        self.api_key = ""
+
+        # Determine the model names dynamically from config
+        self.model_name = getattr(config, "GEMINI_LIVE_MODEL", "gemini-live-1")
+        self.summary_model_name = getattr(config, "AGENTLINE_MODEL", "gemini-3.5-flash-lite")
+        logger.info(f"Using Gemini Live primary model: {self.model_name}, Summary model: {self.summary_model_name}")
         
         # Interruption and Noise Gate states
         self.interrupted = False
@@ -188,7 +186,7 @@ class VoicePipeline:
         self.audio_packet_count = 0  # Counter for periodic dB diagnostic logging
         self._reconnecting = False  # Avoid concurrent reconnection triggers
         
-        self.exit_stack = AsyncExitStack()
+        self.exit_stack = None
         self.session = None  # Gemini Live session handle
         self.receiver_task = None
         self.active = True
@@ -258,7 +256,7 @@ class VoicePipeline:
             realtime_input_config=types.RealtimeInputConfig(
                 automatic_activity_detection=types.AutomaticActivityDetection(
                     disabled=False,
-                    start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_LOW,
+                    start_of_speech_sensitivity=types.StartSensitivity.START_SENSIVITY_LOW if False else types.StartSensitivity.START_SENSITIVITY_LOW,
                     end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_LOW,
                     prefix_padding_ms=100,
                     silence_duration_ms=400,
@@ -271,14 +269,21 @@ class VoicePipeline:
         )
         
         try:
-            # Connect to the Gemini Live WebSocket using ExitStack
-            self.session = await self.exit_stack.enter_async_context(
-                self.client.aio.live.connect(
-                    model=self.model_name,
-                    config=live_config
-                )
+            # Connect to Gemini Live via load-balanced failover (primary model -> fallback model)
+            (
+                self.exit_stack,
+                self.session,
+                self.client,
+                self.model_name,
+                self.api_key,
+            ) = await config.connect_live_with_failover(
+                live_config,
+                caller_tag=f"call:{self.phone}",
             )
-            logger.info(f"Gemini Live session ({self.model_name}) connected successfully!")
+            logger.info(
+                f"Gemini Live session ({self.model_name}) connected successfully "
+                f"via key {config.mask_key(self.api_key)}!"
+            )
             
             # Start the background receiver task (listens for audio output and tool calls from Gemini)
             self.receiver_task = asyncio.create_task(self._receive_loop())
@@ -540,30 +545,33 @@ class VoicePipeline:
             return False
             
         logger.warning("Abrupt session disconnection detected. Attempting to reconnect to Gemini Live API...")
-        
+
+        import config
+        if self.api_key:
+            config.mark_key_cooldown(self.api_key, model=self.model_name, seconds=30.0)
+
         # 1. Gracefully stop receiver task and close old exit stack
         try:
             if self.receiver_task:
                 self.receiver_task.cancel()
         except Exception as e:
             logger.error(f"Error canceling receiver task: {e}")
-            
-        try:
-            await self.exit_stack.aclose()
-        except Exception as e:
-            logger.error(f"Error closing exit stack during reconnect: {e}")
-            
-        # Re-initialize Stack
-        self.exit_stack = AsyncExitStack()
+
+        if self.exit_stack:
+            try:
+                await self.exit_stack.aclose()
+            except Exception as e:
+                logger.error(f"Error closing exit stack during reconnect: {e}")
+
+        self.exit_stack = None
         self.session = None
-        
+
         # 2. Re-establish connection config
-        import config
         live_config = types.LiveConnectConfig(
             response_modalities=["AUDIO"],
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=getattr(config, "GEMINI_LIVE_VOICE", "Charon"))
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=getattr(config, "GEMINI_LIVE_VOICE", "Aoede"))
                 )
             ),
             realtime_input_config=types.RealtimeInputConfig(
@@ -580,46 +588,51 @@ class VoicePipeline:
             ),
             tools=[types.Tool(function_declarations=TOOL_DECLARATIONS)],
         )
-        
-        # 3. Connection attempt loop
-        for attempt in range(3):
-            try:
-                logger.info(f"Reconnecting to Gemini Live (Attempt {attempt+1}/3)...")
-                self.session = await self.exit_stack.enter_async_context(
-                    self.client.aio.live.connect(
-                        model=self.model_name,
-                        config=live_config
+
+        # 3. Reconnect with key rotation & model fallback
+        try:
+            logger.info("Reconnecting to Gemini Live via failover pool...")
+            (
+                self.exit_stack,
+                self.session,
+                self.client,
+                self.model_name,
+                self.api_key,
+            ) = await config.connect_live_with_failover(
+                live_config,
+                caller_tag=f"reconnect:{self.phone}",
+            )
+            logger.info(
+                f"Successfully reconnected to Gemini Live session ({self.model_name}, "
+                f"key={config.mask_key(self.api_key)})!"
+            )
+
+            # Restart receiver task
+            self.receiver_task = asyncio.create_task(self._receive_loop())
+
+            # 4. Inject transcript log history to preserve agent context
+            if self.transcript_log:
+                logger.info("Injecting previous conversation history into new session...")
+                convo_history = "Here is the conversation history so far. Resume naturally from where we left off:\n"
+                for turn in self.transcript_log:
+                    sender = turn.get("sender", "unknown").upper()
+                    text = turn.get("text", "")
+                    convo_history += f"{sender}: {text}\n"
+
+                await self.session.send(
+                    input=types.LiveClientContent(
+                        turns=[types.Content(
+                            role="user",
+                            parts=[types.Part.from_text(text=convo_history)]
+                        )],
+                        turn_complete=True
                     )
                 )
-                logger.info("Successfully reconnected to Gemini Live session!")
-                
-                # Restart receiver task
-                self.receiver_task = asyncio.create_task(self._receive_loop())
-                
-                # 4. Inject transcript log history to preserve agent context
-                if self.transcript_log:
-                    logger.info("Injecting previous conversation history into new session...")
-                    convo_history = "Here is the conversation history so far. Resume naturally from where we left off:\n"
-                    for turn in self.transcript_log:
-                        sender = turn.get("sender", "unknown").upper()
-                        text = turn.get("text", "")
-                        convo_history += f"{sender}: {text}\n"
-                        
-                    await self.session.send(
-                        input=types.LiveClientContent(
-                            turns=[types.Content(
-                                role="user",
-                                parts=[types.Part.from_text(text=convo_history)]
-                            )],
-                            turn_complete=True
-                        )
-                    )
-                return True
-            except Exception as e:
-                logger.error(f"Reconnection attempt {attempt+1} failed: {e}")
-                await asyncio.sleep(2)
-                
-        logger.error("All 3 reconnection attempts to Gemini Live failed. Closing voice pipeline.")
+            return True
+        except Exception as e:
+            logger.error(f"Reconnection via failover pool failed: {e}")
+
+        logger.error("All reconnection attempts to Gemini Live failed. Closing voice pipeline.")
         self.active = False
         return False
 
@@ -636,11 +649,12 @@ class VoicePipeline:
                 pass
         
         # Close all resources in ExitStack
-        try:
-            await self.exit_stack.aclose()
-            logger.info("Gemini Live session and exit stack closed.")
-        except Exception as e:
-            logger.error(f"Error closing exit stack: {e}")
+        if self.exit_stack:
+            try:
+                await self.exit_stack.aclose()
+                logger.info("Gemini Live session and exit stack closed.")
+            except Exception as e:
+                logger.error(f"Error closing exit stack: {e}")
         
         # Save session logs to MongoDB with background summarization and recording fetching
         async def _background_post_call_processing(call_sid, phone, transcript, direction):
@@ -669,10 +683,12 @@ TRANSCRIPT:
 {convo_text}
 """
                     try:
+                        import config
                         response = await asyncio.to_thread(
-                            self.client.models.generate_content,
-                            model=self.summary_model_name,
-                            contents=prompt
+                            config.generate_content_with_failover,
+                            self.summary_model_name,
+                            prompt,
+                            3,
                         )
                         summary = response.text
                         logger.info(f"Gemini Call Summary: {summary}")

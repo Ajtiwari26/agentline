@@ -22,7 +22,6 @@ import time
 from typing import Callable, Coroutine, Any
 
 from google.genai import types
-from contextlib import AsyncExitStack
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config
@@ -95,10 +94,12 @@ class WebVoicePipeline:
         self.send_event = send_event
         self.session_id = uuid.uuid4().hex[:16]
         self.system_prompt = build_website_prompt(getattr(config, "AGENT_NAME", "Kavya"))
-        self.client, self.is_vertex = config.get_gemini_client()
-        self.model_name = getattr(config, "GEMINI_LIVE_MODEL", "gemini-4-live")
+        self.client = None
+        self.is_vertex = False
+        self.api_key = ""
+        self.model_name = getattr(config, "GEMINI_LIVE_MODEL", "gemini-live-1")
 
-        self.exit_stack = AsyncExitStack()
+        self.exit_stack = None
         self.session = None
         self.stt_session = None
         self.receiver_task = None
@@ -142,10 +143,20 @@ class WebVoicePipeline:
         )
 
         try:
-            self.session = await self.exit_stack.enter_async_context(
-                self.client.aio.live.connect(model=self.model_name, config=live_config)
+            (
+                self.exit_stack,
+                self.session,
+                self.client,
+                self.model_name,
+                self.api_key,
+            ) = await config.connect_live_with_failover(
+                live_config,
+                caller_tag=f"web:{self.session_id}",
             )
-            logger.info(f"[web:{self.session_id}] Gemini Live session connected ({self.model_name})")
+            logger.info(
+                f"[web:{self.session_id}] Gemini Live session connected "
+                f"(model={self.model_name}, key={config.mask_key(self.api_key)})"
+            )
             self.receiver_task = asyncio.create_task(self._receive_loop())
 
             # Connect gemini-3.5-transcribe-live in parallel for low-latency real-time interim STT
@@ -505,10 +516,11 @@ class WebVoicePipeline:
                 await self.receiver_task
             except asyncio.CancelledError:
                 pass
-        try:
-            await self.exit_stack.aclose()
-        except Exception as e:
-            logger.error(f"[web:{self.session_id}] error closing exit stack: {e}")
+        if self.exit_stack:
+            try:
+                await self.exit_stack.aclose()
+            except Exception as e:
+                logger.error(f"[web:{self.session_id}] error closing exit stack: {e}")
 
         # Persist the conversation on the lead doc (creates one if the agent
         # never called save_lead, so no website call is ever lost).

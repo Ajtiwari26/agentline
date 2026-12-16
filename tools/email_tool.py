@@ -72,7 +72,7 @@ def _generate_personalized_pitch(lead_data: dict) -> dict:
 
     try:
         import config
-        client, _ = config.get_gemini_client()
+        model_name = getattr(config, "AGENTLINE_MODEL", "gemini-3.5-flash-lite")
 
         if company == "bla_bli_blu":
             prompt = f"""You are writing two pieces of text for a personalized customer email from a premium fragrance brand.
@@ -107,9 +107,10 @@ Output ONLY valid JSON. No markdown backticks.
   "callout": "..."
 }}"""
 
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt
+        response = config.generate_content_with_failover(
+            model=model_name,
+            contents=prompt,
+            max_attempts=3,
         )
         import json
         text_response = response.text.strip()

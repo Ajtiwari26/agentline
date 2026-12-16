@@ -37,24 +37,27 @@ async def main():
     
     system_prompt = build_system_prompt(lead_info, direction=direction)
     
-    # 2. Initialize Gemini Client
+    # 2. Initialize Gemini Client (Vertex optional override or direct Free Tier failover pool)
     sa_key_path = os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+    vertex_client = None
     if sa_key_path and os.path.exists(sa_key_path):
         from google.oauth2 import service_account
         scopes = ["https://www.googleapis.com/auth/cloud-platform"]
         credentials = service_account.Credentials.from_service_account_file(sa_key_path, scopes=scopes)
-        client = genai.Client(
+        vertex_client = genai.Client(
             vertexai=True,
             project=os.getenv("GCP_PROJECT", "igsl-67e70"),
             location="us-central1",
             credentials=credentials
         )
         model = "gemini-live-2.5-flash-native-audio"
+        print(f"Connecting to Vertex Live ({model})...")
     else:
-        client = genai.Client(api_key=config.GEMINI_API_KEY)
-        model = "gemini-2.0-flash"
-        
-    print(f"Connecting to Gemini Live ({model})...")
+        print(
+            f"Connecting to Gemini Live failover pool "
+            f"(primary={config.GEMINI_LIVE_MODEL}, fallback={config.GEMINI_LIVE_FALLBACK_MODEL}, "
+            f"keys={len(config.GEMINI_API_KEYS)})..."
+        )
     
     kb = load_kb()
     company = getattr(config, "COMPANY", "deploymate").lower()
@@ -103,14 +106,24 @@ async def main():
         print(f"Fatal: Failed to start speaker output stream: {out_err}")
         return
     
-    exit_stack = AsyncExitStack()
-    
+    exit_stack = None
+
     try:
-        async with exit_stack:
+        if vertex_client is not None:
+            exit_stack = AsyncExitStack()
             session = await exit_stack.enter_async_context(
-                client.aio.live.connect(model=model, config=live_config)
+                vertex_client.aio.live.connect(model=model, config=live_config)
             )
-            print("Connected! Starting audio loop...")
+        else:
+            exit_stack, session, _, model, api_key = await config.connect_live_with_failover(
+                live_config,
+                caller_tag="mac-voice",
+            )
+            print(f"Connected ({model}, key={config.mask_key(api_key)})! Starting audio loop...")
+
+        async with exit_stack:
+            if vertex_client is not None:
+                print("Connected! Starting audio loop...")
         
             # Trigger greeting
             await session.send(
