@@ -128,7 +128,7 @@ def resample_24k_to_8k(pcm_24k: bytes) -> bytes:
     out = array.array('h')
     for i in range(0, len(samples), 3):
         out.append(samples[i])
-    return out.tobytes()
+    return out.to_bytes()
 
 
 class VoicePipeline:
@@ -256,7 +256,7 @@ class VoicePipeline:
             realtime_input_config=types.RealtimeInputConfig(
                 automatic_activity_detection=types.AutomaticActivityDetection(
                     disabled=False,
-                    start_of_speech_sensitivity=types.StartSensitivity.START_SENSIVITY_LOW if False else types.StartSensitivity.START_SENSITIVITY_LOW,
+                    start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_LOW,
                     end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_LOW,
                     prefix_padding_ms=100,
                     silence_duration_ms=400,
